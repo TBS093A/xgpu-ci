@@ -1,0 +1,68 @@
+# Reusable Trivy filesystem SCA scan for all TBS093A/xgpu-* repositories.
+name: reusable-sca-trivy
+
+on:
+  workflow_call:
+    inputs:
+      target_path:
+        description: Subdirectory inside repository to scan (empty = repo root)
+        type: string
+        default: ""
+      fail_severities:
+        description: Comma-separated severities that fail the gate
+        type: string
+        default: CRITICAL,HIGH
+      ignore_unfixed:
+        description: Ignore vulnerabilities with no upstream fix
+        type: boolean
+        default: true
+      exceptions_file:
+        description: Optional path to audited security exceptions JSON
+        type: string
+        default: ""
+      trivy_image:
+        description: Pinned Trivy container image
+        type: string
+        default: aquasec/trivy:0.75.0
+
+permissions:
+  contents: read
+
+env:
+  TRIVY_IMAGE: aquasec/trivy:0.75.0
+
+jobs:
+  sca-fs:
+    name: SCA dependencies (Trivy fs)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: trivy fs dependency scan
+        env:
+          IMAGE: ${{ inputs.trivy_image }}
+          TARGET: ${{ inputs.target_path }}
+          FAIL_ON: ${{ inputs.fail_severities }}
+          IGNORE_UNFIXED: ${{ inputs.ignore_unfixed }}
+          EXCEPTIONS: ${{ inputs.exceptions_file }}
+        run: |
+          set -euo pipefail
+          scan_target="/src${TARGET:+/$TARGET}"
+          docker run --rm -v "$PWD:/src" "$IMAGE" fs \
+            --format json --output /src/trivy-fs-report.json \
+            --severity HIGH,CRITICAL "$scan_target"
+          extra=()
+          if [ "$IGNORE_UNFIXED" = "true" ]; then extra+=(--ignore-unfixed); fi
+          if [ -n "$EXCEPTIONS" ] && [ -f "$EXCEPTIONS" ]; then extra+=(--exceptions "$EXCEPTIONS"); fi
+          python3 ci-gate.py trivy trivy-fs-report.json --name sca-fs \
+            --fail-on "$FAIL_ON" "${extra[@]}"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: gate-sca-fs
+          path: |
+            gate-results.json
+            trivy-fs-report.json
+          if-no-files-found: ignore

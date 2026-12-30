@@ -1,0 +1,43 @@
+# Reusable CI policy + shared script verification gate for all TBS093A/xgpu-* repositories.
+# Callers pin this workflow to a commit SHA:
+#   uses: TBS093A/xgpu-ci/.github/workflows/reusable-ci-policy.yml@<40-char-sha>
+name: reusable-ci-policy
+
+on:
+  workflow_call:
+    inputs:
+      workflows_dir:
+        description: Path to workflows directory to audit
+        type: string
+        default: .github/workflows
+      verify_shared:
+        description: Also run ci-shared.py verify
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci-policy:
+    name: CI trust & SHA-pin policy
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: audit workflow trust boundaries & SHA pinning (SEC02)
+        run: python3 ci-gate.py ci-policy "${{ inputs.workflows_dir }}"
+      - name: verify shared CI scripts equal xgpu-ci at pinned commit
+        if: inputs.verify_shared
+        run: |
+          rc=0; detail=$(python3 ci-shared.py verify) || rc=$?
+          echo "$detail"
+          python3 ci-gate.py result shared-ci "$rc" "$detail"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: gate-ci-policy
+          path: gate-results.json
+          if-no-files-found: ignore
