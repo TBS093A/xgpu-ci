@@ -1,0 +1,95 @@
+# Reusable pre-merge verdict aggregator: merges gate-* artifacts, renders the summary table,
+# updates the sticky PR comment, and enforces that every upstream job passed.
+name: reusable-gate-verdict
+
+on:
+  workflow_call:
+    inputs:
+      job_results:
+        description: Space-separated list of upstream job outcomes (join(needs.*.result, ' '))
+        type: string
+        required: true
+      pr_number:
+        description: Pull request number (empty when not a PR event)
+        type: string
+        default: ""
+      commit_sha:
+        description: Commit SHA under test
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  verdict:
+    name: pre-merge gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            build-pr-comment.py
+            .github/ci-gates.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: gate-*
+          path: gates
+      - name: Merge verdicts and render the table
+        env:
+          CI_MODE: gate
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          BUILD_NUMBER: ${{ github.run_number }}
+          BUILD_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          JOB_RESULTS: ${{ inputs.job_results }}
+        run: |
+          set -euo pipefail
+          if [[ " $JOB_RESULTS " == *" failure "* ]]; then
+            export BUILD_RESULT=FAILURE
+          elif [[ " $JOB_RESULTS " == *" cancelled "* ]]; then
+            export BUILD_RESULT=ABORTED
+          else
+            export BUILD_RESULT=SUCCESS
+          fi
+          mapfile -t files < <(find gates -name gate-results.json)
+          if [ "${#files[@]}" -gt 0 ]; then jq -s 'add' "${files[@]}" > gate-results.json; else echo '{}' > gate-results.json; fi
+          python3 build-pr-comment.py > comment.json
+          jq -r .body comment.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: always()
+        with:
+          name: pre-merge-gate-results
+          path: gate-results.json
+          retention-days: 3
+          if-no-files-found: ignore
+      - name: Sticky PR comment
+        if: inputs.pr_number != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr_number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          marker='<!-- pre-merge-gate -->'
+          body="$(jq -r .body comment.json)"$'\n'"$marker"
+          id=$(gh api "repos/$REPO/issues/$PR/comments" --paginate \
+                 -q ".[] | select(.user.login == \"github-actions[bot]\" and (.body | contains(\"$marker\"))) | .id" | tail -1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" > /dev/null
+          else
+            gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$body" > /dev/null
+          fi
+      - name: Verdict
+        env:
+          RESULTS: ${{ inputs.job_results }}
+        run: |
+          echo "job results: $RESULTS"
+          for r in $RESULTS; do
+            if [ "$r" != "success" ]; then echo "::error::PRE-MERGE gate failed - do not merge"; exit 1; fi
+          done
+          echo "PRE-MERGE gate passed"

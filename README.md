@@ -7,6 +7,17 @@ This repository is the single source of the CI scripts that every xgpu repositor
 | `ci-gate.py` | Turns a scanner report or exit code into a pass or fail for one gate, and appends it to `gate-results.json`. Gates include Semgrep, Trivy, coverage and the CI policy (SHA-pinned actions, a top-level `permissions:` block, no `pull_request_target`). Missing or unreadable reports fail. |
 | `build-pr-comment.py` | Renders `gate-results.json` as the summary table and the sticky PR comment. The rows come from the repository's `.github/ci-gates.json`. |
 | `ci-shared.py` | Checks that a repository's copies of these three scripts equal this repository at one commit, and updates them. |
+| `changelog.py` | Deterministically generates Keep-a-Changelog `CHANGELOG.md` files from semver git tags and Conventional Commits. |
+
+### Reusable Workflows (`.github/workflows/reusable-*.yml`)
+
+Consuming repositories can call these SHA-pinned reusable workflows instead of duplicating boilerplate jobs:
+- `reusable-ci-policy.yml`: workflow trust-boundary audit + `ci-shared.py verify`
+- `reusable-secrets.yml`: pinned Gitleaks scan on `git archive HEAD`
+- `reusable-sca-trivy.yml`: pinned Trivy filesystem SCA scan
+- `reusable-gate-verdict.yml`: merges `gate-*` artifacts, posts sticky PR table, enforces verdict
+
+Canonical repository templates live in `templates/` (`SECURITY.md`, `CODEOWNERS`, `dependabot.yml`, `PULL_REQUEST_TEMPLATE.md`).
 
 The scripts are used by:
 
